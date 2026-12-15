@@ -67,7 +67,8 @@ func startCallbackForwarderWithTargetResolver(port int, provider string, resolve
 		stopForwarderInstance(port, prev)
 	}
 
-	addr := fmt.Sprintf("0.0.0.0:%d", port)
+	// OAuth redirect URIs use loopback. Keep the temporary listener off public interfaces.
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
