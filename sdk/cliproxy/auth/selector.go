@@ -2090,6 +2090,17 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		return s.pickAntigravityKeepaliveReadOnly(ctx, provider, model, opts, availabilityCandidates, available, err, primaryID, fallbackID, aliasIDs, cacheKey, fallbackKey, aliasKeys, isSubagent, now, entry)
 	}
 
+	if dir := os.Getenv("AKERA_POOL_STATE"); dir != "" && explicitID != "" {
+		if err != nil && len(available) == 0 {
+			return nil, err
+		}
+		pick, pickErr := akeraPick(dir, primaryID, model, callerScope, available, now)
+		if pickErr != nil {
+			return nil, pickErr
+		}
+		bind(pick.ID, true, false)
+		return pick, nil
+	}
 	agProviders, isAG := antigravityAffinityProviders(provider, availabilityCandidates)
 	preferExactModel := s.hasPerModelRebindNever()
 	matchedSessionID, matchedAliases, cachedAuthID, cachedProvider, cachedCrossAccount, cacheHit := s.explicitAffinityBinding(primaryID, cacheKey, callerScope, agProviders, true, preferExactModel)
@@ -3518,6 +3529,9 @@ func (s *SessionAffinitySelector) OnResult(res Result) {
 	modelForAffinity := sessionAffinityResultModel(res)
 	quotaRelease := !res.Success && res.Error != nil && s.strictQuota(modelForAffinity) &&
 		(statusCodeFromResult(res.Error) == http.StatusTooManyRequests || isCreditBalanceTooLowResultError(res.Error))
+	if quotaRelease {
+		akeraQuotaRelease(res)
+	}
 	if !res.Success && !quotaRelease && (s.rebindNeverForModel(modelForAffinity) || (s.rebindOnQuotaOnly && !shouldRebindSessionAffinityOnError(res.Error))) {
 		// Under session-affinity-rebind-on: never (or quota on transient failures),
 		// keep the session bound to its original credential.
