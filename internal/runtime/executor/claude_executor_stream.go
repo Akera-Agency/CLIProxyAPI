@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -23,6 +22,7 @@ import (
 )
 
 func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	nativeWire := akeraClaudeWireBody(req, opts)
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	if errExpand := expandClaudeResponsesCompaction(ctx, &req, &opts); errExpand != nil {
 		return nil, compactionExpandError(errExpand)
@@ -274,7 +274,9 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		}
 	}
 	stripDefaultKimiClaudeCodeAttributionDoc(auth, url, fp.ProfileClaudeCodeCLI, doc)
-	applyClaudePreservedThinkingBindingDoc(doc)
+	if nativeWire == nil {
+		applyClaudePreservedThinkingBindingDoc(doc)
+	}
 	// Keep built-in cleanup before the final user payload rules.
 	stripPromptCacheOptionsDoc(doc)
 	// User rules match the fully prepared business body and are applied only once.
@@ -288,27 +290,14 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	}
 	extraBetas, _ = extractAndRemoveBetasDoc(doc)
 	bodyForUpstream := doc.Bytes()
-	// Native sessions retain caller-owned cache breakpoints and system text,
-	// including on the first turn and on retries.
-	akeraNative := os.Getenv("AKERA_POOL_STATE") != "" && from == sdktranslator.FormatClaude
-	if akeraNative {
-		for _, field := range []string{"system", "tools", "messages", "cache_control"} {
-			original := ojson.GetBytesNoCopy(originalPayloadSource, field)
-			if original.Exists() {
-				bodyForUpstream, err = ojson.SetRawBytes(bodyForUpstream, field, []byte(original.Raw))
-			} else {
-				bodyForUpstream, err = ojson.DeleteBytes(bodyForUpstream, field)
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
+	if nativeWire != nil {
+		bodyForUpstream = nativeWire
 	}
 
 	body = bodyForUpstream
 	bodyForTranslation := bodyForUpstream
 	advisorState.FilterUnknownIDsFromFinalBody(bodyForUpstream)
-	if cchSigning && !akeraNative {
+	if cchSigning && nativeWire == nil {
 		bodyForUpstream, err = signAnthropicMessagesBody(bodyForUpstream)
 		if err != nil {
 			return nil, fmt.Errorf("sign Claude CCH: %w", err)
@@ -343,11 +332,8 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	if errThread != nil {
 		return nil, errThread
 	}
-	if akeraNative {
-		if betas := helps.HeaderValuesCaseInsensitive(incomingHeaders, "Anthropic-Beta"); len(betas) > 0 {
-			delete(httpReq.Header, "anthropic-beta")
-			httpReq.Header["Anthropic-Beta"] = append([]string(nil), betas...)
-		}
+	if nativeWire != nil {
+		akeraClaudeWireHeaders(httpReq.Header, incomingHeaders)
 	}
 
 	fastRequest := isAnthropicUpstreamBase(baseURL) && claudeRequestIsFast(httpReq, bodyForUpstream)
