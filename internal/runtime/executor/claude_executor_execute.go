@@ -18,6 +18,7 @@ import (
 )
 
 func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	nativeWire := akeraClaudeWireBody(req, opts)
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	if errExpand := expandClaudeResponsesCompaction(ctx, &req, &opts); errExpand != nil {
 		return resp, compactionExpandError(errExpand)
@@ -279,7 +280,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if claudeCompactionSummaryFromContext(ctx) {
 		finalizeClaudeCompactionSummaryBodyDoc(doc)
 	}
-	applyClaudePreservedThinkingBindingDoc(doc)
+	if nativeWire == nil {
+		applyClaudePreservedThinkingBindingDoc(doc)
+	}
 	// Keep built-in cleanup before the final user payload rules.
 	stripPromptCacheOptionsDoc(doc)
 	// User rules match the fully prepared business body and are applied only once.
@@ -293,10 +296,14 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 	extraBetas, _ = extractAndRemoveBetasDoc(doc)
 	bodyForUpstream := doc.Bytes()
+	if nativeWire != nil {
+		bodyForUpstream = nativeWire
+	}
+
 	body = bodyForUpstream
 	bodyForTranslation := bodyForUpstream
 	advisorState.FilterUnknownIDsFromFinalBody(bodyForUpstream)
-	if cchSigning {
+	if cchSigning && nativeWire == nil {
 		bodyForUpstream, err = signAnthropicMessagesBody(bodyForUpstream)
 		if err != nil {
 			return resp, fmt.Errorf("sign Claude CCH: %w", err)
@@ -331,6 +338,10 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if errThread != nil {
 		return resp, errThread
 	}
+	if nativeWire != nil {
+		akeraClaudeWireHeaders(httpReq.Header, incomingHeaders)
+	}
+
 	fastRequest := isAnthropicUpstreamBase(baseURL) && claudeRequestIsFast(httpReq, bodyForUpstream)
 	authID, authLabel, authType, authValue := claudeAuthLogIdentity(auth)
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{

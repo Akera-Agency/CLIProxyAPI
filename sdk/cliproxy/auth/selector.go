@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -1474,11 +1475,18 @@ func (s *SessionAffinitySelector) isPerModelRebindNever(model string) bool {
 	return (*modelsPtr).Mode("", model) == SessionAffinityRebindOnNever
 }
 
+// Akera: protect a conversation from even one-off account changes. In strict
+// mode quota rejection explicitly releases the binding in OnResult; otherwise
+// the selector must wait for the same credential. Off by default.
+func (s *SessionAffinitySelector) strictQuota(model string) bool {
+	return s != nil && s.rebindOnQuotaOnly && !s.isPerModelRebindNever(model) && os.Getenv("AKERA_STRICT_QUOTA_AFFINITY") == "1"
+}
+
 func (s *SessionAffinitySelector) rebindNeverForModel(model string) bool {
 	if s == nil {
 		return false
 	}
-	if s.rebindOnNever {
+	if s.rebindOnNever || s.strictQuota(model) {
 		return true
 	}
 	return s.isPerModelRebindNever(model)
@@ -2082,6 +2090,17 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		return s.pickAntigravityKeepaliveReadOnly(ctx, provider, model, opts, availabilityCandidates, available, err, primaryID, fallbackID, aliasIDs, cacheKey, fallbackKey, aliasKeys, isSubagent, now, entry)
 	}
 
+	if dir := os.Getenv("AKERA_POOL_STATE"); dir != "" && explicitID != "" {
+		if err != nil && len(available) == 0 {
+			return nil, err
+		}
+		pick, pickErr := akeraPick(dir, primaryID, model, callerScope, available, now)
+		if pickErr != nil {
+			return nil, pickErr
+		}
+		bind(pick.ID, true, false)
+		return pick, nil
+	}
 	agProviders, isAG := antigravityAffinityProviders(provider, availabilityCandidates)
 	preferExactModel := s.hasPerModelRebindNever()
 	matchedSessionID, matchedAliases, cachedAuthID, cachedProvider, cachedCrossAccount, cacheHit := s.explicitAffinityBinding(primaryID, cacheKey, callerScope, agProviders, true, preferExactModel)
@@ -3507,7 +3526,13 @@ func (s *SessionAffinitySelector) OnResult(res Result) {
 		// selected credential is unhealthy, so preserve both explicit and LCP bindings.
 		return
 	}
-	if !res.Success && (s.rebindNeverForModel(sessionAffinityResultModel(res)) || (s.rebindOnQuotaOnly && !shouldRebindSessionAffinityOnError(res.Error))) {
+	modelForAffinity := sessionAffinityResultModel(res)
+	quotaRelease := !res.Success && res.Error != nil && s.strictQuota(modelForAffinity) &&
+		(statusCodeFromResult(res.Error) == http.StatusTooManyRequests || isCreditBalanceTooLowResultError(res.Error))
+	if quotaRelease {
+		akeraQuotaRelease(res)
+	}
+	if !res.Success && !quotaRelease && (s.rebindNeverForModel(modelForAffinity) || (s.rebindOnQuotaOnly && !shouldRebindSessionAffinityOnError(res.Error))) {
 		// Under session-affinity-rebind-on: never (or quota on transient failures),
 		// keep the session bound to its original credential.
 		return
